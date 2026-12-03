@@ -1,143 +1,142 @@
 use crate::config::{ClickButton, ClickType, ClickerConfig, DelayMode};
 use crate::constants::*;
-use crossbeam::channel::{self, Receiver, Sender};
 use enigo::{Button, Enigo, Mouse, Settings};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use std::thread::{self, JoinHandle};
+use iced::futures::channel::mpsc::{self as async_channel, UnboundedReceiver, UnboundedSender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::thread;
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone)]
-pub enum TimerCommand {
-    Stop,
-}
-
-#[derive(Debug, Clone)]
 pub enum StatusUpdate {
+    /// The start delay (if any) has passed and clicking has begun.
+    Started,
     Error(String),
+    /// The cursor left its starting position, so clicking was stopped.
+    MouseMoved,
 }
 
+/// Runs the click loop on a dedicated thread.
+///
+/// Each session's thread holds the receiving end of its own stop channel and
+/// waits on it between clicks. Dropping the sender (via `stop`, a new
+/// `start`, or dropping the timer) wakes the thread at once and ends it, and
+/// a thread from an earlier session can never be revived by a later `start`.
+#[derive(Default)]
 pub struct PrecisionTimer {
-    timer_handle: Option<JoinHandle<()>>,
-    status_sender: Option<Sender<StatusUpdate>>,
-    command_sender: Option<Sender<TimerCommand>>,
-    is_running: Arc<AtomicBool>,
+    stop: Option<Sender<()>>,
 }
 
 impl PrecisionTimer {
     pub fn new() -> Self {
-        Self {
-            timer_handle: None,
-            status_sender: None,
-            command_sender: None,
-            is_running: Arc::new(AtomicBool::new(false)),
-        }
+        Self::default()
     }
 
-    pub fn start(&mut self, config: ClickerConfig) -> Receiver<StatusUpdate> {
-        self.stop();
+    /// Starts a session. The returned stream ends when the thread exits.
+    pub fn start(
+        &mut self,
+        config: ClickerConfig,
+        start_delay: Duration,
+    ) -> UnboundedReceiver<StatusUpdate> {
+        let (stop_tx, stop_rx) = mpsc::channel();
+        let (status_tx, status_rx) = async_channel::unbounded();
+        // Replacing the sender stops any previous session.
+        self.stop = Some(stop_tx);
 
-        let (status_tx, status_rx) = channel::unbounded();
-        let (cmd_tx, cmd_rx) = channel::unbounded();
+        thread::spawn(move || Self::timer_loop(config, start_delay, status_tx, stop_rx));
 
-        self.status_sender = Some(status_tx.clone());
-        self.command_sender = Some(cmd_tx);
-
-        let is_running = self.is_running.clone();
-        is_running.store(true, Ordering::SeqCst);
-
-        let handle = thread::spawn(move || {
-            Self::timer_loop(config, status_tx, cmd_rx, is_running);
-        });
-
-        self.timer_handle = Some(handle);
         status_rx
     }
 
+    /// Stops the current session. Never blocks, and no click happens after
+    /// this returns: the thread is woken immediately and checks for a stop
+    /// right before every click.
     pub fn stop(&mut self) {
-        // Signal the thread to stop
-        self.is_running.store(false, Ordering::SeqCst);
-
-        if let Some(sender) = &self.command_sender {
-            let _ = sender.send(TimerCommand::Stop);
-        }
-
-        // Don't block the UI thread - let the thread finish naturally
-        // The handle will be cleaned up in the Drop implementation
-        self.status_sender = None;
-        self.command_sender = None;
+        self.stop = None;
     }
 
     fn timer_loop(
         config: ClickerConfig,
-        status_sender: Sender<StatusUpdate>,
-        command_receiver: Receiver<TimerCommand>,
-        is_running: Arc<AtomicBool>,
+        start_delay: Duration,
+        status: UnboundedSender<StatusUpdate>,
+        stop: Receiver<()>,
     ) {
-        // Create Enigo ONCE at the start of the timer session
+        let send = |update| {
+            let _ = status.unbounded_send(update);
+        };
+
         let mut enigo = match Enigo::new(&Settings::default()) {
             Ok(enigo) => enigo,
             Err(e) => {
-                let _ =
-                    status_sender.send(StatusUpdate::Error(format!("{}: {}", ERROR_ENIGO_INIT, e)));
-                is_running.store(false, Ordering::SeqCst);
+                send(StatusUpdate::Error(format!("{}: {}", ERROR_ENIGO_INIT, e)));
                 return;
             }
         };
 
-        // Create RNG ONCE at the start of the timer session (for jitter mode)
-        let mut rng = rand::rng();
-
-        // Pre-calculate CPS interval ONCE at the start (for CPS mode)
-        let cps_interval = Duration::from_nanos((1_000_000_000.0 / config.cps) as u64);
-
-        let mut next_target_time = Instant::now();
-
-        loop {
-            if let Ok(TimerCommand::Stop) = command_receiver.try_recv() {
-                break;
-            }
-
-            if !is_running.load(Ordering::SeqCst) {
-                break;
-            }
-
-            let now = Instant::now();
-            if now < next_target_time {
-                let sleep_duration = next_target_time - now;
-                thread::sleep(sleep_duration);
-            }
-
-            match Self::execute_click_with_enigo(&mut enigo, &config) {
-                Ok(_) => {
-                    // Click executed successfully - continue silently
-                }
-                Err(e) => {
-                    if status_sender.send(StatusUpdate::Error(e)).is_err() {
-                        break;
-                    }
-                    break;
-                }
-            }
-
-            next_target_time = match config.delay_mode {
-                DelayMode::Cps => next_target_time + cps_interval,
-                DelayMode::Jitter => {
-                    let delay = Self::generate_jitter_delay_with_rng(&mut rng, &config);
-                    next_target_time + delay
-                }
-            };
+        if !wait_until(Instant::now() + start_delay, &stop) {
+            return;
         }
 
-        is_running.store(false, Ordering::SeqCst);
-    }
+        // Where the cursor was when clicking started. If it wanders away from
+        // here, the user has grabbed the mouse and we must stop clicking.
+        let anchor = if config.stop_on_mouse_move {
+            match enigo.location() {
+                Ok(position) => Some(position),
+                Err(e) => {
+                    // Fail safe: never click without the protection the user asked for.
+                    send(StatusUpdate::Error(format!(
+                        "{}: {}",
+                        ERROR_MOUSE_LOCATION, e
+                    )));
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        let tolerance = config.mouse_move_tolerance_px as i32;
 
-    fn generate_jitter_delay_with_rng(
-        rng: &mut impl rand::Rng,
-        config: &ClickerConfig,
-    ) -> Duration {
-        let delay_ms = rng.random_range(config.min_delay_ms..=config.max_delay_ms);
-        Duration::from_millis(delay_ms)
+        send(StatusUpdate::Started);
+
+        let mut rng = rand::rng();
+        let cps_interval = Duration::from_nanos((1_000_000_000.0 / config.cps) as u64);
+        let mut next_target_time = Instant::now();
+
+        while wait_until(next_target_time, &stop) {
+            if let Some(anchor) = anchor {
+                match enigo.location() {
+                    Ok(position) if moved_beyond_tolerance(anchor, position, tolerance) => {
+                        send(StatusUpdate::MouseMoved);
+                        return;
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        send(StatusUpdate::Error(format!(
+                            "{}: {}",
+                            ERROR_MOUSE_LOCATION, e
+                        )));
+                        return;
+                    }
+                }
+            }
+
+            if let Err(e) = Self::execute_click_with_enigo(&mut enigo, &config) {
+                send(StatusUpdate::Error(e));
+                return;
+            }
+
+            let delay = match config.delay_mode {
+                DelayMode::Cps => cps_interval,
+                DelayMode::Jitter => Duration::from_millis(rand::Rng::random_range(
+                    &mut rng,
+                    config.min_delay_ms..=config.max_delay_ms,
+                )),
+            };
+
+            // Schedule against the previous target so timing doesn't drift, but
+            // if we've fallen behind (a slow double/hold click, the system
+            // sleeping) don't fire a burst of catch-up clicks.
+            next_target_time = (next_target_time + delay).max(Instant::now());
+        }
     }
 
     fn execute_click_with_enigo(enigo: &mut Enigo, config: &ClickerConfig) -> Result<(), String> {
@@ -175,26 +174,69 @@ impl PrecisionTimer {
     }
 }
 
-impl Default for PrecisionTimer {
-    fn default() -> Self {
-        Self::new()
+/// Waits until `target`, or until the session is stopped. Returns false if
+/// stopped. Wakes once, at the target, unless a stop arrives first.
+///
+/// Timer resolution varies by OS (~15ms on Windows); that's fine, since
+/// clicks are scheduled against absolute targets and so never drift.
+fn wait_until(target: Instant, stop: &Receiver<()>) -> bool {
+    match stop.recv_timeout(target.saturating_duration_since(Instant::now())) {
+        Err(RecvTimeoutError::Timeout) => true,
+        Ok(()) | Err(RecvTimeoutError::Disconnected) => false,
     }
 }
 
-impl Drop for PrecisionTimer {
-    fn drop(&mut self) {
-        // Signal the thread to stop using both mechanisms
-        self.is_running.store(false, Ordering::SeqCst);
+fn moved_beyond_tolerance((ax, ay): (i32, i32), (x, y): (i32, i32), tolerance: i32) -> bool {
+    (x - ax).abs() > tolerance || (y - ay).abs() > tolerance
+}
 
-        if let Some(sender) = &self.command_sender {
-            let _ = sender.send(TimerCommand::Stop);
-        }
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-        // Don't join the thread to avoid any blocking
-        // The thread will exit naturally when it sees the stop signals
-        // Process cleanup will handle any remaining threads
-        if let Some(_handle) = self.timer_handle.take() {
-            // Just drop the handle - the thread will finish on its own
-        }
+    #[test]
+    fn small_drift_is_tolerated() {
+        assert!(!moved_beyond_tolerance((100, 100), (100, 100), 10));
+        assert!(!moved_beyond_tolerance((100, 100), (110, 90), 10));
+    }
+
+    #[test]
+    fn movement_past_tolerance_on_either_axis_counts() {
+        assert!(moved_beyond_tolerance((100, 100), (111, 100), 10));
+        assert!(moved_beyond_tolerance((100, 100), (100, 89), 10));
+        assert!(moved_beyond_tolerance((100, 100), (900, 40), 10));
+    }
+
+    #[test]
+    fn zero_tolerance_means_any_movement() {
+        assert!(!moved_beyond_tolerance((5, 5), (5, 5), 0));
+        assert!(moved_beyond_tolerance((5, 5), (6, 5), 0));
+    }
+
+    #[test]
+    fn wait_until_wakes_immediately_on_stop() {
+        let (stop_tx, stop_rx) = mpsc::channel::<()>();
+        let start = Instant::now();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(20));
+            drop(stop_tx);
+        });
+        assert!(!wait_until(start + Duration::from_secs(10), &stop_rx));
+        assert!(start.elapsed() < Duration::from_millis(500));
+    }
+
+    #[test]
+    fn wait_until_waits_for_target() {
+        let (_stop_tx, stop_rx) = mpsc::channel::<()>();
+        let target = Instant::now() + Duration::from_millis(20);
+        assert!(wait_until(target, &stop_rx));
+        assert!(Instant::now() >= target);
+    }
+
+    #[test]
+    fn wait_until_checks_stop_even_when_already_due() {
+        let (stop_tx, stop_rx) = mpsc::channel::<()>();
+        drop(stop_tx);
+        assert!(!wait_until(Instant::now(), &stop_rx));
     }
 }

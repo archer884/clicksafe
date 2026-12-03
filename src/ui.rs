@@ -13,17 +13,33 @@ pub enum StatusType {
     Info,
 }
 
-pub fn validation_indicator<'a>(
-    is_valid: bool,
-    valid_text: &'a str,
-    invalid_text: &'a str,
-) -> Element<'a, Message> {
+#[derive(Debug, Clone)]
+pub struct Status {
+    pub kind: StatusType,
+    pub text: String,
+}
+
+impl Status {
+    pub fn new(kind: StatusType, text: impl Into<String>) -> Self {
+        Self {
+            kind,
+            text: text.into(),
+        }
+    }
+}
+
+pub fn validation_indicator<'a>(is_valid: bool) -> Element<'a, Message> {
     row![
         icon_text(
             if is_valid { Icon::Valid } else { Icon::Invalid },
             ICON_SIZE_SMALL
         ),
-        text(if is_valid { valid_text } else { invalid_text }).size(UI_VALIDATION_SIZE)
+        text(if is_valid {
+            VALIDATION_VALID
+        } else {
+            VALIDATION_INVALID
+        })
+        .size(UI_VALIDATION_SIZE)
     ]
     .spacing(UI_SPACING_TINY)
     .width(Length::Fixed(UI_VALIDATION_WIDTH))
@@ -40,11 +56,7 @@ pub fn icon_button(
         .spacing(UI_SPACING_SMALL)
         .align_y(Alignment::Center);
 
-    if let Some(msg) = message {
-        button(content).on_press(msg)
-    } else {
-        button(content)
-    }
+    button(content).on_press_maybe(message)
 }
 
 pub fn input_row<'a>(
@@ -52,14 +64,14 @@ pub fn input_row<'a>(
     placeholder: &'a str,
     value: &'a str,
     on_change: fn(String) -> Message,
-    validation: Element<'a, Message>,
+    is_valid: bool,
 ) -> Element<'a, Message> {
     row![
         text(label).width(Length::Fixed(UI_LABEL_WIDTH)),
         text_input(placeholder, value)
             .on_input(on_change)
             .width(Length::Fixed(UI_INPUT_WIDTH)),
-        validation
+        validation_indicator(is_valid)
     ]
     .spacing(UI_SPACING_SMALL)
     .align_y(Alignment::Center)
@@ -81,17 +93,74 @@ where
             .width(Length::Fixed(UI_INPUT_WIDTH + UI_VALIDATION_WIDTH))
     ]
     .spacing(UI_SPACING_SMALL)
+    .align_y(Alignment::Center)
     .into()
 }
 
-pub fn section_header(icon: Icon, title: &str) -> Element<'_, Message> {
+/// A full-width row on the home page that opens a settings page and shows a
+/// summary of what's set there.
+pub fn nav_row<'a>(
+    icon: Icon,
+    label: &'a str,
+    summary: String,
+    summary_is_valid: bool,
+    message: Message,
+) -> Element<'a, Message> {
+    let summary = text(summary).width(Length::Fill);
+    let summary = if summary_is_valid {
+        summary
+    } else {
+        summary.color(StatusType::Warning.color())
+    };
+
+    button(
+        row![
+            icon_text(icon, ICON_SIZE_BUTTON),
+            text(label).width(Length::Fixed(UI_NAV_LABEL_WIDTH)),
+            summary,
+            text("›"),
+        ]
+        .spacing(UI_SPACING_SMALL)
+        .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .style(|theme: &iced::Theme, status| {
+        let palette = theme.extended_palette();
+        button::Style {
+            background: Some(
+                match status {
+                    button::Status::Hovered | button::Status::Pressed => {
+                        palette.background.strong.color
+                    }
+                    _ => palette.background.weak.color,
+                }
+                .into(),
+            ),
+            text_color: palette.background.base.text,
+            border: iced::Border::default().rounded(6),
+            shadow: iced::Shadow::default(),
+        }
+    })
+    .on_press(message)
+    .into()
+}
+
+/// The title bar of a settings page, with a way back home.
+pub fn page_header<'a>(icon: Icon, title: &'a str, back: Message) -> Element<'a, Message> {
     row![
+        button(text(UI_BUTTON_BACK))
+            .style(button::text)
+            .on_press(back),
         icon_text(icon, ICON_SIZE_BUTTON),
-        text(title).size(UI_SUBTITLE_SIZE)
+        text(title).size(UI_TITLE_SIZE),
     ]
     .spacing(UI_SPACING_SMALL)
     .align_y(Alignment::Center)
     .into()
+}
+
+pub fn note(content: impl text::IntoFragment<'static>) -> Element<'static, Message> {
+    text(content).size(UI_NOTE_SIZE).into()
 }
 
 impl StatusType {
@@ -105,24 +174,21 @@ impl StatusType {
     }
 
     pub fn color(self) -> Color {
-        match self {
-            StatusType::Success => {
-                Color::from_rgb(COLOR_SUCCESS[0], COLOR_SUCCESS[1], COLOR_SUCCESS[2])
-            }
-            StatusType::Error => Color::from_rgb(COLOR_ERROR[0], COLOR_ERROR[1], COLOR_ERROR[2]),
-            StatusType::Warning => {
-                Color::from_rgb(COLOR_WARNING[0], COLOR_WARNING[1], COLOR_WARNING[2])
-            }
-            StatusType::Info => Color::from_rgb(COLOR_INFO[0], COLOR_INFO[1], COLOR_INFO[2]),
-        }
+        let [r, g, b] = match self {
+            StatusType::Success => COLOR_SUCCESS,
+            StatusType::Error => COLOR_ERROR,
+            StatusType::Warning => COLOR_WARNING,
+            StatusType::Info => COLOR_INFO,
+        };
+        Color::from_rgb(r, g, b)
     }
 }
 
-pub fn status_message(status_type: StatusType, message: &str) -> Element<'_, Message> {
-    let color = status_type.color();
+pub fn status_line(status: &Status) -> Element<'_, Message> {
+    let color = status.kind.color();
     row![
-        icon_text(status_type.icon(), ICON_SIZE_SMALL).color(color),
-        text(message).size(UI_VALIDATION_SIZE).color(color)
+        icon_text(status.kind.icon(), ICON_SIZE_SMALL).color(color),
+        text(&status.text).size(UI_VALIDATION_SIZE).color(color)
     ]
     .spacing(UI_SPACING_TINY)
     .align_y(Alignment::Center)
@@ -135,23 +201,4 @@ pub fn styled_checkbox(
     on_toggle: fn(bool) -> Message,
 ) -> checkbox::Checkbox<'_, Message> {
     checkbox(label, is_checked).on_toggle(on_toggle)
-}
-
-pub fn clickable_text(text_content: &str, size: u16, message: Message) -> Element<'_, Message> {
-    button(text(text_content).size(size))
-        .style(|theme: &iced::Theme, status| {
-            let palette = theme.extended_palette();
-            button::Style {
-                background: None,
-                text_color: match status {
-                    button::Status::Hovered => palette.primary.strong.color,
-                    _ => palette.primary.base.color,
-                },
-                border: iced::Border::default(),
-                shadow: iced::Shadow::default(),
-            }
-        })
-        .padding(0)
-        .on_press(message)
-        .into()
 }

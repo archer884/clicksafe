@@ -6,7 +6,7 @@ Thank you for considering contributing to the Clicker autoclicker project! This 
 
 Before you begin development, ensure you have:
 
-- Rust 1.70+ (install from [rustup.rs](https://rustup.rs/))
+- Rust 1.85+ (install from [rustup.rs](https://rustup.rs/))
 - On macOS: Xcode Command Line Tools
 - Git for version control
 
@@ -28,35 +28,45 @@ cargo run
 
 ### Project Structure
 ```
-clicker/
-├── src/
-│   ├── main.rs          # UI layer and application coordination
-│   ├── clicker.rs       # Core clicking logic with CPS and jitter support
-│   ├── config.rs        # Delay modes, validation, and configuration management
-│   ├── hotkey.rs        # Global hotkey detection and management
-│   ├── constants.rs     # UI text, sizes, and application constants
-│   └── lib.rs           # Library interface for the core functionality
-├── assets/
-│   └── Info.plist       # macOS app metadata and permissions
-├── Cargo.toml           # Project dependencies and metadata
-├── CONTRIBUTING.md      # This file
-└── README.md            # User documentation
+src/
+├── main.rs       # App state, messages, update logic, and page views
+├── ui.rs         # Reusable widgets (nav rows, input rows, status line)
+├── config.rs     # Settings, validation, and summaries; saved between runs
+├── clicker.rs    # Starts/stops clicking sessions and relays their status
+├── timer.rs      # The click thread: scheduling, stop handling, mouse-move check
+├── hotkey.rs     # Global hotkey registration and event delivery
+├── icons.rs      # Icon font glyphs
+├── art.rs        # Draws the app and menu bar icons (a mouse) in code
+├── tray.rs       # Menu bar / notification area icon (not on Linux)
+└── constants.rs  # UI text, sizes, defaults, and limits
 ```
-
-### Key Components
-
-- **main.rs**: Contains the GUI application built with Iced framework
-- **clicker.rs**: Core autoclicker functionality with timer management
-- **config.rs**: Configuration management and delay mode implementations
-- **hotkey.rs**: Global hotkey detection using the global-hotkey crate
-- **constants.rs**: UI constants, sizing, and text definitions
 
 ### Dependencies
 
 - **iced**: Cross-platform GUI framework for the user interface
-- **enigo**: Cross-platform mouse and keyboard simulation
+- **enigo**: Cross-platform mouse simulation and cursor position
 - **global-hotkey**: Cross-platform global hotkey detection
+- **abseil**: Saves settings to the platform's config directory
+- **tray-icon**: Menu bar (macOS) and notification area (Windows) icon
 - **rand**: Random number generation for jitter mode timing
+
+### Icons
+
+The app icon and menu bar icon are drawn by `src/art.rs`. The bundle's PNGs in
+`assets/icons/` are generated from it; after changing the artwork, regenerate them:
+
+```bash
+cargo run --example render_icons
+```
+
+### Debugging the UI
+
+iced's debug overlay (toggle with F12) is behind a feature flag so it stays out of
+release builds:
+
+```bash
+cargo run --features debug
+```
 
 ## Building for Different Platforms
 

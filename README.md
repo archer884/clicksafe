@@ -11,6 +11,9 @@ A cross-platform autoclicker built with Rust, designed for any game or applicati
    - **CPS Mode**: Set exact clicks per second (e.g., 2.5 CPS = 400ms constant delay)
    - **Jitter Mode**: Random delay between min/max values for unpredictable timing
 - ⌨️ **Global hotkey support** with configurable keys
+- 🛑 **Stop when mouse moves**: grab the mouse and clicking stops
+- 🖱️ **Menu bar indicator** (macOS; notification area on Windows): a little mouse
+  whose left button blinks while clicking
 - 🌙 **Dark theme** for comfortable use in low-light environments
 - 💻 Cross-platform support (Windows, macOS, Linux)
 
@@ -91,52 +94,42 @@ These steps only need to be done once.
 
 ## Usage
 
-1. **Choose Delay Mode**: Select between CPS mode or Jitter mode
-   - **CPS Mode**: For consistent, predictable timing
-   - **Jitter Mode**: For random, human-like timing
+The main window shows the current status, the Start/Stop button, and one row per
+group of settings with a summary of what's set. Click a row to open its page.
 
-2. **Configure Timing**:
-   
-   **For CPS Mode:**
-   - Set your desired clicks per second (e.g., 2.5 CPS)
-   - The app automatically converts this to delay (2.5 CPS = 400ms delay)
-   - Minimum effective CPS depends on the 1ms safety limit
-   
-   **For Jitter Mode:**
-   - Set minimum delay (e.g., 100ms)
-   - Set maximum delay (e.g., 500ms)
-   - Each click will have a random delay between these values
-   - Both values must be at least 1ms for safety
+1. **Timing**: choose CPS mode (steady rate, up to 100 CPS) or Jitter mode (a random
+   delay between a min and max, each at least 10ms).
+2. **Clicking**: choose the mouse button and click type (single, double or hold).
+3. **Hotkey**: set the global start/stop hotkey (default: `\`) and turn hotkeys on
+   or off. Function keys (F1–F12), letters, and combinations such as `Ctrl+F6` work.
+4. **Safety**: "Stop when mouse moves" (on by default) and its tolerance in pixels.
 
-3. **Start Clicking**: Click the "Start" button to begin the autoclicker
-   - Button is disabled if the timing configuration is invalid
-   - Real-time status updates show current state
-   - Current delay info is displayed (e.g., "2.5 CPS" or "Jitter: 100ms - 500ms")
+**Starting.** Press the hotkey with the cursor over your target, and clicking starts
+immediately. If you use the Start button instead, clicking starts after 3 seconds so
+you have time to move the cursor off the button and onto the target.
 
-4. **Stop Clicking**: Click the "Stop" button to halt the autoclicker
+**Stopping.** Press the hotkey or Stop. With "Stop when mouse moves" on, just grab
+the mouse: if the cursor moves more than the tolerance (default 10px) away from where
+it was when clicking started, the clicker stops before its next click.
 
-5. **Configure Hotkey**: Set a global hotkey (default: F6) for start/stop
-   - Supports function keys (F1-F12) and letter keys (A-Z)
-   - Toggle "Enable Hotkeys" checkbox to activate
-   - The app shows ✓ for valid hotkeys or ⚠ for invalid ones
-
-6. **Use Hotkeys**: Press your configured hotkey anywhere to start/stop
-
-7. **Reset**: Click "Reset" to stop the autoclicker and return to ready state
-
-8. **Monitor Status**: View real-time status messages showing current state
+Settings changes take effect the next time clicking starts. Settings are saved
+automatically and restored the next time you open the app. They're stored in
+`settings.json` in a `clicksafe` folder in your config directory: `~/.config` on
+macOS and Linux (or `$XDG_CONFIG_HOME` if set), `%APPDATA%` on Windows.
 
 ### Safety Features
-- **Input validation**: Prevents invalid CPS values, jitter ranges, and invalid hotkeys
-- **Minimum delay enforcement**: All delay modes respect the 1ms minimum safety limit
-- **CPS validation**: Prevents CPS values that would result in unsafe intervals
-- **Jitter range validation**: Ensures min ≤ max and both values ≥ 1ms
-- **Left mouse clicks only**: Safe for most applications
-- **Current cursor position**: Clicks wherever your mouse is positioned
-- **Easy start/stop**: Immediate response for quick disabling via GUI or hotkey
-- **Global hotkeys**: Quick emergency stop with configurable keys
-- **Error handling**: Clear error messages for troubleshooting
-- **Visual feedback**: Status messages and validation indicators
+- **Stop when mouse moves**: moving the mouse stops clicking, so a forgotten clicker
+  can't click wherever you drag the cursor. If the cursor position can't be read, the
+  clicker refuses to start rather than clicking unprotected.
+- **10ms minimum delay**: at most 100 clicks per second. Faster than this outruns the
+  frame rate of nearly anything you'd click on, and risks the target falling behind
+  and still processing queued clicks after you stop.
+- **No catch-up bursts**: if clicking falls behind (a slow hold click, the computer
+  sleeping), missed clicks are skipped rather than fired all at once.
+- **Immediate stop**: no click fires after you press Stop or the hotkey.
+- **Input validation**: invalid settings are flagged, and Start is disabled until
+  they're fixed.
+- **Current cursor position**: clicks wherever your mouse is positioned.
 
 ## Contributing
 

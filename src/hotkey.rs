@@ -1,8 +1,40 @@
 use crate::constants::*;
 use global_hotkey::hotkey::HotKey;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
-use iced::futures::SinkExt;
-use iced::{stream::channel, Subscription};
+use iced::futures::channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
+use iced::Subscription;
+use std::sync::{Mutex, Once};
+
+/// Where hotkey events go: the sender for the live subscription, if any.
+static EVENT_SINK: Mutex<Option<UnboundedSender<HotkeyEvent>>> = Mutex::new(None);
+static INSTALL_HANDLER: Once = Once::new();
+
+/// Routes global-hotkey's events to `EVENT_SINK` instead of its polled
+/// channel, so the app is woken only when a hotkey is actually pressed.
+///
+/// global-hotkey keeps its handler in a set-once cell, and an event arriving
+/// before the handler is set fixes the cell at "no handler" for good. So this
+/// must run once, before any hotkey is registered.
+fn install_event_handler() {
+    INSTALL_HANDLER.call_once(|| {
+        GlobalHotKeyEvent::set_event_handler(Some(|event: GlobalHotKeyEvent| {
+            let event = match event.state() {
+                HotKeyState::Pressed => HotkeyEvent::Pressed,
+                HotKeyState::Released => HotkeyEvent::Released,
+            };
+            if let Some(sink) = EVENT_SINK.lock().unwrap().as_ref() {
+                let _ = sink.unbounded_send(event);
+            }
+        }));
+    });
+}
+
+/// The stream behind the hotkey subscription: points `EVENT_SINK` at itself.
+fn hotkey_events() -> UnboundedReceiver<HotkeyEvent> {
+    let (sender, receiver) = mpsc::unbounded();
+    *EVENT_SINK.lock().unwrap() = Some(sender);
+    receiver
+}
 
 pub struct HotkeyManager {
     manager: Option<GlobalHotKeyManager>,
@@ -24,6 +56,7 @@ impl Clone for HotkeyManager {
 
 impl HotkeyManager {
     pub fn new() -> Self {
+        install_event_handler();
         Self {
             manager: GlobalHotKeyManager::new().ok(),
             current_hotkey: None,
@@ -131,29 +164,9 @@ impl HotkeyManager {
         }
     }
 
-    pub fn create_subscription<T>(&self) -> Subscription<T>
-    where
-        T: 'static + Send + Clone + From<HotkeyEvent>,
-    {
+    pub fn create_subscription(&self) -> Subscription<HotkeyEvent> {
         if self.enabled && self.current_hotkey.is_some() {
-            Subscription::run(|| {
-                channel(32, |mut sender| async move {
-                    let receiver = GlobalHotKeyEvent::receiver();
-                    loop {
-                        if let Ok(event) = receiver.try_recv() {
-                            if event.state() == HotKeyState::Pressed {
-                                let _ = sender.send(T::from(HotkeyEvent::Pressed)).await;
-                            } else {
-                                let _ = sender.send(T::from(HotkeyEvent::Released)).await;
-                            }
-                        }
-                        async_std::task::sleep(std::time::Duration::from_millis(
-                            HOTKEY_POLL_INTERVAL_MS,
-                        ))
-                        .await;
-                    }
-                })
-            })
+            Subscription::run(hotkey_events)
         } else {
             Subscription::none()
         }

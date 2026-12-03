@@ -1,50 +1,75 @@
-use crate::config::{ClickerConfig, DelayMode};
+use crate::config::ClickerConfig;
 use crate::timer::{PrecisionTimer, StatusUpdate};
-use crossbeam::channel::Receiver;
 use iced::Task;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::time::Duration;
 
 #[derive(Debug, Clone)]
 pub enum ClickerMessage {
+    Started,
     ClickError(String),
-    NoError,
+    MouseMoved,
 }
 
-#[derive(Clone)]
+impl From<StatusUpdate> for ClickerMessage {
+    fn from(update: StatusUpdate) -> Self {
+        match update {
+            StatusUpdate::Started => ClickerMessage::Started,
+            StatusUpdate::Error(e) => ClickerMessage::ClickError(e),
+            StatusUpdate::MouseMoved => ClickerMessage::MouseMoved,
+        }
+    }
+}
+
+/// A status message from a particular clicking session.
+#[derive(Debug, Clone)]
+pub struct ClickerEvent {
+    session: u64,
+    pub message: ClickerMessage,
+}
+
 pub struct Clicker {
     config: ClickerConfig,
-    timer: Arc<std::sync::Mutex<PrecisionTimer>>,
-    status_receiver: Arc<std::sync::Mutex<Option<Receiver<StatusUpdate>>>>,
-    is_running: Arc<AtomicBool>,
+    timer: PrecisionTimer,
+    running: bool,
+    /// Distinguishes sessions, so news from a stopped one is ignored.
+    session: u64,
 }
 
 impl Clicker {
     pub fn new(config: ClickerConfig) -> Self {
         Self {
             config,
-            timer: Arc::new(std::sync::Mutex::new(PrecisionTimer::new())),
-            status_receiver: Arc::new(std::sync::Mutex::new(None)),
-            is_running: Arc::new(AtomicBool::new(false)),
+            timer: PrecisionTimer::new(),
+            running: false,
+            session: 0,
         }
     }
 
-    pub fn start(&mut self) {
-        let mut timer = self.timer.lock().unwrap();
-        let receiver = timer.start(self.config.clone());
-        *self.status_receiver.lock().unwrap() = Some(receiver);
-        self.is_running.store(true, Ordering::SeqCst);
+    /// Starts clicking after `start_delay`. The returned task delivers the
+    /// session's status messages and finishes when the session ends.
+    pub fn start(&mut self, start_delay: Duration) -> Task<ClickerEvent> {
+        self.session += 1;
+        self.running = true;
+        let session = self.session;
+        let updates = self.timer.start(self.config.clone(), start_delay);
+        Task::run(updates, move |update| ClickerEvent {
+            session,
+            message: update.into(),
+        })
     }
 
     pub fn stop(&mut self) {
-        self.is_running.store(false, Ordering::SeqCst);
-        let mut timer = self.timer.lock().unwrap();
-        timer.stop();
-        *self.status_receiver.lock().unwrap() = None;
+        self.timer.stop();
+        self.running = false;
     }
 
     pub fn is_running(&self) -> bool {
-        self.is_running.load(Ordering::SeqCst)
+        self.running
+    }
+
+    /// Whether `event` belongs to the session that's running now.
+    pub fn is_current(&self, event: &ClickerEvent) -> bool {
+        self.running && event.session == self.session
     }
 
     pub fn config(&self) -> &ClickerConfig {
@@ -53,48 +78,5 @@ impl Clicker {
 
     pub fn config_mut(&mut self) -> &mut ClickerConfig {
         &mut self.config
-    }
-
-    pub fn get_delay_info(&self) -> String {
-        match self.config.delay_mode {
-            DelayMode::Cps => {
-                format!("{:.1} CPS", self.config.cps)
-            }
-            DelayMode::Jitter => {
-                format!(
-                    "Jitter: {}ms - {}ms",
-                    self.config.min_delay_ms, self.config.max_delay_ms
-                )
-            }
-        }
-    }
-
-    pub async fn check_for_errors(&self) -> Option<ClickerMessage> {
-        if let Some(receiver) = self.status_receiver.lock().unwrap().as_ref() {
-            match receiver.try_recv() {
-                Ok(StatusUpdate::Error(e)) => {
-                    self.is_running.store(false, Ordering::SeqCst);
-                    Some(ClickerMessage::ClickError(e))
-                }
-                Err(_) => None,
-            }
-        } else {
-            None
-        }
-    }
-
-    pub fn create_error_check_task(&self) -> Task<ClickerMessage> {
-        let clicker = self.clone();
-        Task::perform(
-            async move {
-                // Small delay to avoid busy polling
-                async_std::task::sleep(std::time::Duration::from_millis(100)).await;
-                clicker
-                    .check_for_errors()
-                    .await
-                    .unwrap_or(ClickerMessage::NoError)
-            },
-            |result| result,
-        )
     }
 }
