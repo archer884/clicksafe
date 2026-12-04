@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Clicker
+Comment=Autoclicker with CPS and jitter modes
+Exec=clicker
+Icon=clicker
+Terminal=false
+Categories=Utility;

@@ -105,6 +105,20 @@ cargo build --release --target x86_64-pc-windows-gnu
 ```
 
 ### Linux
+
+#### AppImage
+On Linux, build an AppImage with:
+
+```bash
+packaging/linux/appimage.sh
+```
+
+The result is `target/appimage/Clicker-x86_64.AppImage`. The script uses
+`appimagetool` from your PATH or downloads it into `target/appimage/`. The AppImage
+runs only on distros whose glibc is at least as new as the build machine's, so
+release builds are made on Ubuntu 22.04 in CI.
+
+#### Cross-compiling from macOS
 ```bash
 # Install cross-compilation toolchain (one-time setup)
 brew install SergioBenitez/osxct/x86_64-unknown-linux-gnu

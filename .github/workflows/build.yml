@@ -25,7 +25,8 @@ jobs:
             target: x86_64-pc-windows-msvc
             extension: .exe
             artifact_name: clicker-windows-x64
-          - os: ubuntu-latest
+          # Oldest supported Ubuntu, so the AppImage's glibc floor stays low.
+          - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             extension: ""
             artifact_name: clicker-linux-x64
@@ -60,7 +61,7 @@ jobs:
           ${{ runner.os }}-cargo-
 
     - name: Install Linux dependencies
-      if: matrix.os == 'ubuntu-latest'
+      if: matrix.os == 'ubuntu-22.04'
       run: |
         sudo apt-get update
         sudo apt-get install -y libx11-dev libxext-dev libxi-dev libxtst-dev
@@ -141,6 +142,18 @@ jobs:
         mkdir -p artifacts
         cp target/${{ matrix.target }}/release/clicker artifacts/clicker
 
+    - name: Build AppImage (Linux only)
+      if: matrix.os == 'ubuntu-22.04'
+      run: packaging/linux/appimage.sh
+
+    - name: Upload AppImage
+      if: matrix.os == 'ubuntu-22.04'
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ matrix.artifact_name }}-appimage
+        path: target/appimage/Clicker-x86_64.AppImage
+        retention-days: 30
+
     - name: Upload binary artifacts
       uses: actions/upload-artifact@v4
       with:
@@ -214,6 +227,14 @@ jobs:
         tag: ${{ github.ref }}
         overwrite: true
 
+    - name: Publish Linux x64 AppImage
+      uses: svenstaro/upload-release-action@v2
+      with:
+        file: clicker-linux-x64-appimage/Clicker-x86_64.AppImage
+        asset_name: clicker-linux-x64.AppImage
+        tag: ${{ github.ref }}
+        overwrite: true
+
     - name: Publish macOS Intel binary
       uses: svenstaro/upload-release-action@v2
       with:
@@ -266,6 +287,7 @@ jobs:
         echo "### Binaries" >> $GITHUB_STEP_SUMMARY
         echo "- \`clicker-windows-x64-binary\` - Windows executable" >> $GITHUB_STEP_SUMMARY
         echo "- \`clicker-linux-x64-binary\` - Linux executable" >> $GITHUB_STEP_SUMMARY
+        echo "- \`clicker-linux-x64-appimage\` - Linux AppImage" >> $GITHUB_STEP_SUMMARY
         echo "- \`clicker-macos-x64-binary\` - macOS Intel executable" >> $GITHUB_STEP_SUMMARY
         echo "- \`clicker-macos-arm64-binary\` - macOS Apple Silicon executable" >> $GITHUB_STEP_SUMMARY
         echo "" >> $GITHUB_STEP_SUMMARY

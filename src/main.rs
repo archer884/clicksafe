@@ -2,15 +2,22 @@ mod art;
 mod clicker;
 mod config;
 mod constants;
+#[cfg(not(target_os = "linux"))]
+mod hotkey;
+// Linux needs another route to the hotkey under Wayland; under X11 it uses
+// hotkey.rs like everywhere else.
+#[cfg(target_os = "linux")]
+#[path = "hotkey_linux.rs"]
 mod hotkey;
 mod icons;
+mod platform;
 mod timer;
 mod tray;
 mod ui;
 
 use std::time::Duration;
 
-use iced::widget::{column, container, row, text};
+use iced::widget::{column, container, row, text, vertical_space};
 use iced::{window, Element, Length, Size, Subscription, Task};
 
 use clicker::{Clicker, ClickerEvent, ClickerMessage};
@@ -239,7 +246,9 @@ fn tolerance_input_valid(state: &State) -> bool {
 }
 
 fn safety_input_valid(state: &State) -> bool {
-    !state.clicker.config().stop_on_mouse_move || tolerance_input_valid(state)
+    !platform::can_track_cursor()
+        || !state.clicker.config().stop_on_mouse_move
+        || tolerance_input_valid(state)
 }
 
 fn can_start(state: &State) -> bool {
@@ -389,6 +398,13 @@ fn handle_message(state: &mut State, message: Message) -> Task<Message> {
             return Task::done(Message::StartStop(Trigger::Hotkey));
         }
         Message::HotkeyEvent(HotkeyEvent::Released) => {}
+        #[cfg(target_os = "linux")]
+        Message::HotkeyEvent(HotkeyEvent::Bound(result)) => {
+            state.status = match result {
+                Ok(_) => ready_status(state),
+                Err(e) => Status::new(StatusType::Warning, e),
+            }
+        }
         Message::ClickButtonChanged(button) => {
             state.clicker.config_mut().click_button = button;
         }
@@ -444,7 +460,6 @@ fn view(state: &State) -> Element<'_, Message> {
         Page::Home => column![
             text(APP_TITLE).size(UI_TITLE_SIZE),
             status,
-            controls(state),
             column![
                 nav_row(
                     Icon::Timer,
@@ -467,15 +482,22 @@ fn view(state: &State) -> Element<'_, Message> {
                     true,
                     Message::Navigate(Page::Hotkey),
                 ),
+            ]
+            // Stop-on-move can't see the cursor under Wayland, so it's hidden there.
+            .push_maybe(platform::can_track_cursor().then(|| {
                 nav_row(
                     Icon::Mouse,
                     UI_PAGE_SAFETY,
                     state.clicker.config().safety_summary(),
                     safety_input_valid(state),
                     Message::Navigate(Page::Safety),
-                ),
-            ]
+                )
+            }))
             .spacing(UI_SPACING_SMALL),
+            // At the bottom, nearest the screen edge, so whether it's running
+            // shows even when the window is mostly covered.
+            vertical_space(),
+            controls(state),
         ],
         Page::Timing => column![
             page_header(Icon::Timer, UI_PAGE_TIMING, back),
@@ -506,13 +528,7 @@ fn view(state: &State) -> Element<'_, Message> {
             page_header(Icon::Keyboard, UI_PAGE_HOTKEY, back),
             status,
             column![
-                input_row(
-                    UI_HOTKEY_LABEL,
-                    UI_HOTKEY_PLACEHOLDER,
-                    &state.hotkey_input,
-                    Message::HotkeyChanged,
-                    HotkeyManager::is_valid_hotkey(state.hotkey_input.trim()),
-                ),
+                hotkey_input(state),
                 styled_checkbox(
                     UI_HOTKEY_ENABLED_LABEL,
                     state.hotkey_manager.is_enabled(),
@@ -576,6 +592,25 @@ fn hotkey_summary(state: &State) -> String {
     } else {
         "Disabled".to_string()
     }
+}
+
+fn hotkey_input(state: &State) -> Element<'_, Message> {
+    #[cfg(target_os = "linux")]
+    if state.hotkey_manager.desktop_assigned() {
+        return note(format!(
+            "Hotkey: {}. Under Wayland your desktop assigns the hotkey: it asks \
+             the first time, then remembers it. Change it in your desktop's \
+             keyboard settings.",
+            state.hotkey_manager.get_combination()
+        ));
+    }
+    input_row(
+        UI_HOTKEY_LABEL,
+        UI_HOTKEY_PLACEHOLDER,
+        &state.hotkey_input,
+        Message::HotkeyChanged,
+        HotkeyManager::is_valid_hotkey(state.hotkey_input.trim()),
+    )
 }
 
 fn timing_page(state: &State) -> Element<'_, Message> {

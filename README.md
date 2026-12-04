@@ -46,7 +46,7 @@ The easiest way to get started is to download a pre-built binary from the [GitHu
 Available for:
 - **macOS**: Universal binary and app bundle
 - **Windows**: Executable binary
-- **Linux**: Binary for common distributions
+- **Linux**: AppImage (`chmod +x` it, then run it) and a plain binary
 
 Simply download the appropriate file for your platform and run it directly.
 

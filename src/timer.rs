@@ -78,7 +78,8 @@ impl PrecisionTimer {
 
         // Where the cursor was when clicking started. If it wanders away from
         // here, the user has grabbed the mouse and we must stop clicking.
-        let anchor = if config.stop_on_mouse_move {
+        // Under Wayland the cursor can't be seen, so stop-on-move is off there.
+        let anchor = if config.stop_on_mouse_move && crate::platform::can_track_cursor() {
             match enigo.location() {
                 Ok(position) => Some(position),
                 Err(e) => {
